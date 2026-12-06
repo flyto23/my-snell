@@ -1,6 +1,6 @@
 #!/bin/bash
 # =========================================
-# 文件名: snell-debian.sh
+# 文件名: my-snell.sh
 # 描述: Debian / Ubuntu 专用 Snell v6 一键安装与管理脚本
 # 功能: 安装 / 卸载 / 查看配置与导出 / 修改端口、PSK、DNS、模式 / 多用户 / 重启 / 状态 / 更新
 # 仅支持: Debian / Ubuntu 系统 + Snell v6
@@ -15,7 +15,7 @@ RESET='\033[0m'
 current_version="7.0"
 
 SNELL_RAW_BASE="${SNELL_RAW_BASE:-https://raw.githubusercontent.com/flyto23/my-snell/main}"
-SNELL_DEBIAN_SCRIPT_URL="${SNELL_DEBIAN_SCRIPT_URL:-${SNELL_SCRIPT_URL:-${SNELL_RAW_BASE}/snell-debian.sh}}"
+SNELL_MANAGER_SCRIPT_URL="${SNELL_MANAGER_SCRIPT_URL:-${SNELL_SCRIPT_URL:-${SNELL_RAW_BASE}/my-snell.sh}}"
 MY_SNELL_CMD_PATH="/usr/local/bin/my-snell"
 
 # 系统路径
@@ -1136,14 +1136,14 @@ if [ "\$(id -u)" != "0" ]; then
     exit 1
 fi
 
-echo -e "\${CYAN}正在获取最新版本的 snell-debian.sh 管理脚本...\${RESET}"
+echo -e "\${CYAN}正在获取最新版本的 my-snell.sh 管理脚本...\${RESET}"
 TMP_SCRIPT=\$(mktemp)
-if curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "${SNELL_DEBIAN_SCRIPT_URL}" -o "\$TMP_SCRIPT" \\
+if curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "${SNELL_MANAGER_SCRIPT_URL}" -o "\$TMP_SCRIPT" \\
     && [ -s "\$TMP_SCRIPT" ] && bash -n "\$TMP_SCRIPT" 2>/dev/null; then
     bash "\$TMP_SCRIPT"
     rm -f "\$TMP_SCRIPT"
 else
-    echo -e "\${RED}下载或校验 snell-debian.sh 失败，请检查网络连接。\${RESET}"
+    echo -e "\${RED}下载或校验 my-snell.sh 失败，请检查网络连接。\${RESET}"
     rm -f "\$TMP_SCRIPT"
     exit 1
 fi
@@ -1761,17 +1761,17 @@ check_and_show_status() {
 }
 
 update_script() {
-    echo -e "${CYAN}正在检查 snell-debian.sh 更新...${RESET}"
+    echo -e "${CYAN}正在检查 my-snell.sh 更新...${RESET}"
     local tmp new_version
     tmp=$(mktemp) || return 1
-    if fetch_verified_script "$SNELL_DEBIAN_SCRIPT_URL" "$tmp"; then
+    if fetch_verified_script "$SNELL_MANAGER_SCRIPT_URL" "$tmp"; then
         new_version=$(grep -m1 -E '^current_version="' "$tmp" | cut -d'"' -f2)
         if [ -n "$new_version" ] && [ "$new_version" != "$current_version" ]; then
             echo -e "${YELLOW}发现新版本 ${new_version}（当前 ${current_version}）${RESET}"
-            if [ -f "$0" ] && [ -w "$0" ] && [[ "$0" == *snell-debian.sh ]]; then
+            if [ -f "$0" ] && [ -w "$0" ] && [[ "$0" == *my-snell.sh ]]; then
                 cp "$0" "${0}.backup"
                 if cp "$tmp" "${0}.new" && chmod +x "${0}.new" && mv -f "${0}.new" "$0"; then
-                    echo -e "${GREEN}snell-debian.sh 已更新，请重新运行。${RESET}"
+                    echo -e "${GREEN}my-snell.sh 已更新，请重新运行。${RESET}"
                 else
                     rm -f "${0}.new"
                     echo -e "${RED}更新写入失败，已保留原脚本。${RESET}"

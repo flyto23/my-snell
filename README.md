@@ -28,15 +28,15 @@ Debian / Ubuntu 专用的 **Snell v6** 一键安装与管理脚本。
 推荐先下载再运行，这样脚本可以正常自更新：
 
 ```bash
-curl -fsSL -o snell-debian.sh \
-  https://raw.githubusercontent.com/flyto23/my-snell/main/snell-debian.sh
-sudo bash snell-debian.sh
+curl -fsSL -o my-snell.sh \
+  https://raw.githubusercontent.com/flyto23/my-snell/main/my-snell.sh
+sudo bash my-snell.sh
 ```
 
 也可以直接在线运行：
 
 ```bash
-sudo bash <(curl -fsSL https://raw.githubusercontent.com/flyto23/my-snell/main/snell-debian.sh)
+sudo bash <(curl -fsSL https://raw.githubusercontent.com/flyto23/my-snell/main/my-snell.sh)
 ```
 
 安装完成后，终端输入 `my-snell` 可随时进入管理菜单。

@@ -211,9 +211,17 @@ IPV6_ECHO_URLS="https://api6.ipify.org https://ipv6.icanhazip.com https://v6.ide
 
 ipv6_egress_ok() {
     local u
+    if [ -n "${IPV6_EGRESS_CACHE:-}" ]; then
+        [ "$IPV6_EGRESS_CACHE" = "yes" ]
+        return
+    fi
     for u in $IPV6_ECHO_URLS; do
-        curl -6 -sS --connect-timeout 4 --max-time 6 "$u" >/dev/null 2>&1 && return 0
+        if curl -6 -sS --connect-timeout 4 --max-time 6 "$u" >/dev/null 2>&1; then
+            IPV6_EGRESS_CACHE="yes"
+            return 0
+        fi
     done
+    IPV6_EGRESS_CACHE="no"
     return 1
 }
 
@@ -453,7 +461,11 @@ report_listen_status() {
     fi
     if conf_ipv6 "$conf" && ! port_listens_ipv6 "$port"; then
         echo -e "${YELLOW}警告：配置要求监听 IPv6，但端口 ${port} 未发现 IPv6 监听。${RESET}"
-        echo -e "${YELLOW}  常见原因：系统未启用 IPv6、云厂商安全组/防火墙未放行 IPv6，或服务启动失败。${RESET}"
+        if ! ipv6_egress_ok; then
+            echo -e "${YELLOW}  本机 IPv6 出口不通：请检查 'ip -6 route show default' 是否有默认路由。${RESET}"
+        fi
+        echo -e "${YELLOW}  排查：ss -6 -ltnp | grep ${port} ；journalctl -u snell -n 30 --no-pager${RESET}"
+        echo -e "${YELLOW}  另外请确认云厂商安全组已单独放行 IPv6。${RESET}"
     fi
 }
 

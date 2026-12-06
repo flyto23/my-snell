@@ -209,37 +209,9 @@ get_public_ipv4() { curl -s4 --connect-timeout 5 --max-time 10 https://api.ipify
 
 IPV6_ECHO_URLS="https://api6.ipify.org https://ipv6.icanhazip.com https://v6.ident.me"
 
-ipv6_egress_ok() {
-    local u
-    if [ -n "${IPV6_EGRESS_CACHE:-}" ]; then
-        [ "$IPV6_EGRESS_CACHE" = "yes" ]
-        return
-    fi
-    # ICMP 最快，先判断 IPv6 路由是否真正可用
-    if command -v ping >/dev/null 2>&1; then
-        for u in 2606:4700:4700::1111 2001:4860:4860::8888; do
-            if ping -6 -c 1 -W 2 "$u" >/dev/null 2>&1; then
-                IPV6_EGRESS_CACHE="yes"
-                return 0
-            fi
-        done
-    fi
-    # ICMP 被拦截时，再用 HTTP 回显兜底
-    for u in $IPV6_ECHO_URLS; do
-        if curl -6 -sS --connect-timeout 4 --max-time 6 "$u" >/dev/null 2>&1; then
-            IPV6_EGRESS_CACHE="yes"
-            return 0
-        fi
-    done
-    IPV6_EGRESS_CACHE="no"
-    return 1
-}
-
 get_public_ipv6() {
     local addr local_addr u
-    # 1) 先确认 IPv6 出口真的可用；不通则视为没有可用 IPv6，避免导出连不上的节点
-    ipv6_egress_ok || return 0
-    # 2) 优先使用本机接口上可入站的全局 IPv6（临时地址放最后），比外网回显更可靠
+    # 优先使用本机接口上可入站的全局 IPv6（临时地址放最后），比外网回显更可靠
     if command -v ip >/dev/null 2>&1; then
         local_addr=$(ip -6 addr show scope global 2>/dev/null | awk '
             /inet6 / {
@@ -252,6 +224,7 @@ get_public_ipv6() {
         ' | head -n1)
         [ -n "$local_addr" ] && { printf '%s' "$local_addr"; return 0; }
     fi
+    # 本机没有全局地址时，再用 IPv6 回显服务兜底
     for u in $IPV6_ECHO_URLS; do
         addr=$(curl -6 -sS --connect-timeout 4 --max-time 8 "$u" 2>/dev/null | tr -d '[:space:]')
         [ -n "$addr" ] && break
@@ -471,9 +444,6 @@ report_listen_status() {
     fi
     if conf_ipv6 "$conf" && ! port_listens_ipv6 "$port"; then
         echo -e "${YELLOW}警告：配置要求监听 IPv6，但端口 ${port} 未发现 IPv6 监听。${RESET}"
-        if ! ipv6_egress_ok; then
-            echo -e "${YELLOW}  本机 IPv6 出口不通：请检查 'ip -6 route show default' 是否有默认路由。${RESET}"
-        fi
         echo -e "${YELLOW}  排查：ss -6 -ltnp | grep ${port} ；journalctl -u snell -n 30 --no-pager${RESET}"
         echo -e "${YELLOW}  另外请确认云厂商安全组已单独放行 IPv6。${RESET}"
     fi
@@ -822,37 +792,23 @@ ipv6_stack_ok() {
 }
 
 get_ipv6_choice() {
-    local ipv6_choice default_enable="true" default_hint="Y/n"
+    local ipv6_choice
     IPV6_ENABLE="true"
     if ! ipv6_stack_ok; then
         IPV6_ENABLE="false"
         echo -e "${YELLOW}未检测到 IPv6 地址（ip -6 addr 无 inet6 记录），将仅监听 IPv4${RESET}"
         return 0
     fi
-    if ! ipv6_egress_ok; then
-        echo -e "${YELLOW}检测到 IPv6 地址，但 IPv6 出口不通（无法访问 IPv6 回显服务）。${RESET}"
-        echo -e "${YELLOW}这通常表示服务器缺少 IPv6 默认路由/网关，IPv6 节点将无法使用。${RESET}"
-        echo -e "${YELLOW}建议先修复 IPv6 路由，或在此关闭 IPv6 监听。${RESET}"
-        default_enable="false"
-        default_hint="y/N"
-    fi
-    read -rp "是否启用 IPv6 监听? [${default_hint}]: " ipv6_choice || return 1
+    echo -e "${GREEN}检测到 IPv6 地址，将同时监听 IPv4 和 IPv6${RESET}"
+    read -rp "是否启用 IPv6 监听? [Y/n]: " ipv6_choice || return 1
     case "$ipv6_choice" in
         [nN]|[nN][oO])
             IPV6_ENABLE="false"
             echo -e "${GREEN}已关闭 IPv6，仅监听 IPv4${RESET}"
             ;;
-        [yY]|[yY][eE][sS])
+        *)
             IPV6_ENABLE="true"
             echo -e "${GREEN}已启用 IPv6（同时监听 IPv4）${RESET}"
-            ;;
-        *)
-            IPV6_ENABLE="$default_enable"
-            if [ "$IPV6_ENABLE" = "true" ]; then
-                echo -e "${GREEN}已启用 IPv6（同时监听 IPv4）${RESET}"
-            else
-                echo -e "${GREEN}已关闭 IPv6，仅监听 IPv4${RESET}"
-            fi
             ;;
     esac
 }
@@ -1027,7 +983,7 @@ export_and_display_all_client_configs() {
             tag="${ipv4_country:-IPv4}-IPv4-v6-${port}"
             nodes+=("${tag}|${ipv4_addr}|${port}|${psk}|${mode}")
         fi
-        if [ -n "$ipv6_addr" ] && conf_ipv6 "$cf"; then
+        if [ -n "$ipv6_addr" ]; then
             tag="${ipv6_country:-IPv6}-IPv6-v6-${port}"
             nodes+=("${tag}|${ipv6_addr}|${port}|${psk}|${mode}")
         fi
@@ -1269,6 +1225,9 @@ install_snell() {
         [ -z "$DNS" ] && DNS=$(get_system_dns)
         if conf_ipv6 "$SNELL_CONF_FILE"; then
             IPV6_ENABLE="true"
+        elif ipv6_stack_ok; then
+            IPV6_ENABLE="true"
+            echo -e "${YELLOW}检测到 IPv6 地址，已自动启用 IPv6 监听${RESET}"
         else
             IPV6_ENABLE="false"
         fi
@@ -1319,13 +1278,11 @@ install_snell() {
     if [ -n "$IPV6_ADDR" ]; then
         IP_COUNTRY_IPV6=$(get_ip_country "${IPV6_ADDR}")
         echo -e "${GREEN}IPv6 地址: ${RESET}${IPV6_ADDR} ${GREEN}所在国家: ${RESET}${IP_COUNTRY_IPV6}"
-    elif conf_ipv6 "$SNELL_CONF_FILE"; then
-        echo -e "${YELLOW}IPv6 出口不通，已跳过 IPv6 节点导出（服务仍按配置监听 IPv6）。${RESET}"
     fi
 
     echo -e "\n${GREEN}Surge 配置格式：${RESET}"
     [ -n "$IPV4_ADDR" ] && generate_surge_config "$IPV4_ADDR" "$PORT" "$PSK" "$IP_COUNTRY_IPV4" "$SNELL_MODE"
-    [ -n "$IPV6_ADDR" ] && conf_ipv6 "$SNELL_CONF_FILE" && generate_surge_config "$IPV6_ADDR" "$PORT" "$PSK" "$IP_COUNTRY_IPV6" "$SNELL_MODE"
+    [ -n "$IPV6_ADDR" ] && generate_surge_config "$IPV6_ADDR" "$PORT" "$PSK" "$IP_COUNTRY_IPV6" "$SNELL_MODE"
 
     export_and_display_all_client_configs "$IPV4_ADDR" "$IP_COUNTRY_IPV4" "$IPV6_ADDR" "$IP_COUNTRY_IPV6"
 
@@ -1386,8 +1343,6 @@ view_snell_config() {
     if [ -n "$IPV6_ADDR" ]; then
         IP_COUNTRY_IPV6=$(get_ip_country "${IPV6_ADDR}")
         echo -e "${GREEN}IPv6 地址: ${RESET}${IPV6_ADDR} ${GREEN}所在国家: ${RESET}${IP_COUNTRY_IPV6}"
-    elif conf_ipv6 "$SNELL_CONF_FILE"; then
-        echo -e "${YELLOW}IPv6 出口不通，已跳过 IPv6 节点导出（服务仍按配置监听 IPv6）。${RESET}"
     fi
 
     if [ -z "$IPV4_ADDR" ] && [ -z "$IPV6_ADDR" ]; then
@@ -1403,7 +1358,7 @@ view_snell_config() {
 
         echo -e "\n${GREEN}Surge 配置格式：${RESET}"
         [ -n "$IPV4_ADDR" ] && generate_surge_config "$IPV4_ADDR" "$main_port" "$main_psk" "$IP_COUNTRY_IPV4" "$main_mode"
-        [ -n "$IPV6_ADDR" ] && conf_ipv6 "$SNELL_CONF_FILE" && generate_surge_config "$IPV6_ADDR" "$main_port" "$main_psk" "$IP_COUNTRY_IPV6" "$main_mode"
+        [ -n "$IPV6_ADDR" ] && generate_surge_config "$IPV6_ADDR" "$main_port" "$main_psk" "$IP_COUNTRY_IPV6" "$main_mode"
     fi
 
     export_and_display_all_client_configs "$IPV4_ADDR" "$IP_COUNTRY_IPV4" "$IPV6_ADDR" "$IP_COUNTRY_IPV6"
@@ -1446,9 +1401,6 @@ edit_snell_ipv6_listen() {
     else
         new_listen="0.0.0.0:${port},[::]:${port}"
         echo -e "${YELLOW}当前仅监听 IPv4，正在启用 IPv6 监听...${RESET}"
-        if ! ipv6_egress_ok; then
-            echo -e "${YELLOW}注意：本机 IPv6 出口不通，启用后 IPv6 节点可能仍然无法连接。${RESET}"
-        fi
     fi
     conf_set "$conf" listen "$new_listen" || { echo -e "${RED}写入配置失败${RESET}"; return 1; }
     if ! restart_and_verify_service "$service"; then
@@ -1799,7 +1751,7 @@ show_user_config() {
     fi
 
     ipv6_addr=$(get_public_ipv6)
-    if [ -n "$ipv6_addr" ] && conf_ipv6 "$conf"; then
+    if [ -n "$ipv6_addr" ]; then
         country=$(get_ip_country "$ipv6_addr")
         echo -e "\n${GREEN}IPv6 配置：${RESET}"
         generate_surge_config "$ipv6_addr" "$port" "$psk" "$country" "$mode"

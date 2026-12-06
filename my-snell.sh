@@ -221,6 +221,15 @@ ipv6_egress_ok() {
             return 0
         fi
     done
+    # HTTP 回显被墙/不可达时，用 ICMP 兜底判断 IPv6 路由是否可用
+    if command -v ping >/dev/null 2>&1; then
+        for u in 2606:4700:4700::1111 2001:4860:4860::8888; do
+            if ping -6 -c 1 -W 2 "$u" >/dev/null 2>&1; then
+                IPV6_EGRESS_CACHE="yes"
+                return 0
+            fi
+        done
+    fi
     IPV6_EGRESS_CACHE="no"
     return 1
 }
@@ -228,11 +237,7 @@ ipv6_egress_ok() {
 get_public_ipv6() {
     local addr local_addr u
     # 1) 先确认 IPv6 出口真的可用；不通则视为没有可用 IPv6，避免导出连不上的节点
-    for u in $IPV6_ECHO_URLS; do
-        addr=$(curl -6 -sS --connect-timeout 4 --max-time 8 "$u" 2>/dev/null | tr -d '[:space:]')
-        [ -n "$addr" ] && break
-    done
-    [ -z "$addr" ] && return 0
+    ipv6_egress_ok || return 0
     # 2) 优先使用本机接口上可入站的全局 IPv6（临时地址放最后），比外网回显更可靠
     if command -v ip >/dev/null 2>&1; then
         local_addr=$(ip -6 addr show scope global 2>/dev/null | awk '
@@ -246,6 +251,10 @@ get_public_ipv6() {
         ' | head -n1)
         [ -n "$local_addr" ] && { printf '%s' "$local_addr"; return 0; }
     fi
+    for u in $IPV6_ECHO_URLS; do
+        addr=$(curl -6 -sS --connect-timeout 4 --max-time 8 "$u" 2>/dev/null | tr -d '[:space:]')
+        [ -n "$addr" ] && break
+    done
     printf '%s' "$addr"
 }
 
@@ -1414,6 +1423,41 @@ edit_snell_port() {
     echo -e "${GREEN}✓ 端口已改为 ${new}${RESET}"
 }
 
+edit_snell_ipv6_listen() {
+    local conf="$1" service="$2" port old_listen new_listen
+    port=$(conf_port "$conf")
+    if [ -z "$port" ]; then
+        echo -e "${RED}无法从配置中读取端口${RESET}"
+        return 1
+    fi
+    old_listen=$(conf_value "$conf" listen)
+    if conf_ipv6 "$conf"; then
+        new_listen="0.0.0.0:${port}"
+        echo -e "${YELLOW}当前已同时监听 IPv4/IPv6，正在关闭 IPv6 监听...${RESET}"
+    else
+        new_listen="0.0.0.0:${port},[::]:${port}"
+        echo -e "${YELLOW}当前仅监听 IPv4，正在启用 IPv6 监听...${RESET}"
+        if ! ipv6_egress_ok; then
+            echo -e "${YELLOW}注意：本机 IPv6 出口不通，启用后 IPv6 节点可能仍然无法连接。${RESET}"
+        fi
+    fi
+    conf_set "$conf" listen "$new_listen" || { echo -e "${RED}写入配置失败${RESET}"; return 1; }
+    if ! restart_and_verify_service "$service"; then
+        echo -e "${RED}重启 ${service} 失败，正在回滚...${RESET}"
+        conf_set "$conf" listen "$old_listen"
+        restart_and_verify_service "$service" || true
+        return 1
+    fi
+    echo -e "${GREEN}监听地址已更新为: ${new_listen}${RESET}"
+    open_port "$port" >/dev/null 2>&1 || true
+    report_listen_status "$conf"
+    if conf_ipv6 "$conf"; then
+        echo -e "${GREEN}IPv6 监听已启用，请在「查看配置」中重新导出客户端配置。${RESET}"
+    else
+        echo -e "${GREEN}IPv6 监听已关闭，仅监听 IPv4。${RESET}"
+    fi
+}
+
 edit_snell_psk() {
     local conf="$1" service="$2" psk old_psk
     read -rp "新 PSK（直接回车随机生成）: " psk || return 0
@@ -1465,15 +1509,18 @@ edit_snell_config() {
         echo -e "${YELLOW}还没有安装 Snell${RESET}"
         return 0
     fi
-    local svc choice
+    local svc choice listen_state
     svc="snell"
-    echo -e "${GREEN}1${RESET} 端口  ${GREEN}2${RESET} PSK  ${GREEN}3${RESET} DNS  ${GREEN}4${RESET} 加密模式  ${GREEN}0${RESET} 返回"
+    if conf_ipv6 "$SNELL_CONF_FILE"; then listen_state="IPv4 + IPv6"; else listen_state="仅 IPv4"; fi
+    echo -e "${CYAN}当前监听: ${listen_state}${RESET}"
+    echo -e "${GREEN}1${RESET} 端口  ${GREEN}2${RESET} PSK  ${GREEN}3${RESET} DNS  ${GREEN}4${RESET} 加密模式  ${GREEN}5${RESET} IPv6 监听  ${GREEN}0${RESET} 返回"
     read -rp "请选择: " choice
     case "$choice" in
         1) edit_snell_port "$SNELL_CONF_FILE" "$svc" ;;
         2) edit_snell_psk "$SNELL_CONF_FILE" "$svc" ;;
         3) edit_snell_dns "$SNELL_CONF_FILE" "$svc" ;;
         4) edit_snell_mode "$SNELL_CONF_FILE" "$svc" ;;
+        5) edit_snell_ipv6_listen "$SNELL_CONF_FILE" "$svc" ;;
         *) return 0 ;;
     esac
 }
@@ -1625,8 +1672,8 @@ modify_user() {
         return 1
     fi
 
-    echo -e "${GREEN}1.${RESET} 修改端口  ${GREEN}2.${RESET} 重置 PSK  ${GREEN}3.${RESET} 修改 DNS  ${GREEN}4.${RESET} 修改加密模式  ${GREEN}0.${RESET} 返回"
-    read -rp "请输入选项 [0-4]: " mod_choice
+    echo -e "${GREEN}1.${RESET} 修改端口  ${GREEN}2.${RESET} 重置 PSK  ${GREEN}3.${RESET} 修改 DNS  ${GREEN}4.${RESET} 修改加密模式  ${GREEN}5.${RESET} IPv6 监听  ${GREEN}0.${RESET} 返回"
+    read -rp "请输入选项 [0-5]: " mod_choice
     case "$mod_choice" in
         1)
             local new_port old_listen new_listen new_conf backup
@@ -1694,6 +1741,9 @@ modify_user() {
             conf_set "$user_conf" mode "$SNELL_MODE" && restart_and_verify_service "$service" \
                 && echo -e "${GREEN}mode 已改为 ${SNELL_MODE}（客户端需一致）${RESET}"
             ;;
+        5)
+            edit_snell_ipv6_listen "$user_conf" "$service"
+            ;;
         0|"") return 0 ;;
         *) echo -e "${RED}无效选项${RESET}" ;;
     esac
@@ -1702,7 +1752,7 @@ modify_user() {
 show_user_config() {
     echo -e "\n${YELLOW}=== 用户配置信息 ===${RESET}"
     list_users
-    local view_port user_conf port psk dns mode
+    local view_port user_conf port psk dns mode listen
     read -rp "请输入要查看的用户端口号: " view_port || return 1
     [[ "$view_port" =~ ^[0-9]+$ ]] && [ "$view_port" -ge 1 ] && [ "$view_port" -le 65535 ] || { echo -e "${RED}无效端口号${RESET}"; return 1; }
 
@@ -1721,10 +1771,12 @@ show_user_config() {
     psk=$(conf_value "$user_conf" psk)
     dns=$(conf_value "$user_conf" dns)
     mode=$(get_conf_mode "$user_conf")
+    listen=$(conf_value "$user_conf" listen)
 
     echo -e "\n${GREEN}用户配置详情：${RESET}"
     echo -e "${CYAN}--------------------------------${RESET}"
     echo -e "${YELLOW}端口: ${port}${RESET}"
+    echo -e "${YELLOW}监听: ${listen}${RESET}"
     echo -e "${YELLOW}PSK: ${psk}${RESET}"
     echo -e "${YELLOW}mode: ${mode}${RESET}"
     echo -e "${YELLOW}DNS: ${dns}${RESET}"

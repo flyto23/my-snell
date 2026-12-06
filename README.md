@@ -92,7 +92,9 @@ curl -fsSL -o /tmp/my-snell.sh \
 - 安装时开放的防火墙规则（UFW / iptables / nftables）
 - 脚本创建的 `snell` 系统用户和用户组
 - `/usr/local/bin/my-snell` 管理命令
-- 当前运行的 `my-snell.sh` 脚本文件及其更新备份
+- 当前运行的 `my-snell.sh`、当前目录/`/root`/`/tmp` 等常见位置的脚本副本、更新备份
+- 管理命令下载的临时脚本（`/tmp/my-snell.*`，以及旧版遗留的 `tmp.*` 中的本脚本）
+- 安装中断后残留的 Snell 下载/解压临时目录
 
 卸载后服务器上不会残留本脚本产生的文件。
 

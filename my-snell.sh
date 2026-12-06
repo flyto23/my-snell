@@ -14,7 +14,7 @@ YELLOW='\033[0;33m'
 CYAN='\033[0;36m'
 RESET='\033[0m'
 
-current_version="7.1"
+current_version="7.2"
 
 SNELL_RAW_BASE="${SNELL_RAW_BASE:-https://raw.githubusercontent.com/flyto23/my-snell/main}"
 SNELL_MANAGER_SCRIPT_URL="${SNELL_MANAGER_SCRIPT_URL:-${SNELL_SCRIPT_URL:-${SNELL_RAW_BASE}/my-snell.sh}}"
@@ -1169,14 +1169,19 @@ if [ "\$(id -u)" != "0" ]; then
 fi
 
 echo -e "\${CYAN}正在获取最新版本的 my-snell.sh 管理脚本...\${RESET}"
-TMP_SCRIPT=\$(mktemp)
+TMP_SCRIPT=\$(mktemp "\${TMPDIR:-/tmp}/my-snell.XXXXXX")
+if [ -z "\$TMP_SCRIPT" ]; then
+    echo -e "\${RED}无法创建临时文件\${RESET}"
+    exit 1
+fi
+cleanup() { rm -f "\$TMP_SCRIPT"; }
+trap cleanup EXIT INT TERM
+
 if curl -fsSL --retry 2 --connect-timeout 10 --max-time 60 "${SNELL_MANAGER_SCRIPT_URL}" -o "\$TMP_SCRIPT" \\
     && [ -s "\$TMP_SCRIPT" ] && bash -n "\$TMP_SCRIPT" 2>/dev/null; then
     bash "\$TMP_SCRIPT"
-    rm -f "\$TMP_SCRIPT"
 else
     echo -e "\${RED}下载或校验 my-snell.sh 失败，请检查网络连接。\${RESET}"
-    rm -f "\$TMP_SCRIPT"
     exit 1
 fi
 EOFSCRIPT
@@ -1297,6 +1302,52 @@ install_snell() {
     fi
 }
 
+purge_script_and_temp_files() {
+    local p d self_abs
+    self_abs=$(readlink -f "$SELF_SCRIPT_PATH" 2>/dev/null || echo "$SELF_SCRIPT_PATH")
+    for p in \
+        "$SELF_SCRIPT_PATH" \
+        "$self_abs" \
+        "$PWD/my-snell.sh" \
+        "$HOME/my-snell.sh" \
+        /root/my-snell.sh \
+        /tmp/my-snell.sh \
+        /usr/local/bin/my-snell.sh \
+        "$MY_SNELL_CMD_PATH" \
+        /usr/local/bin/my-snell \
+        /usr/local/bin/snell \
+        /usr/local/bin/snell-debian \
+        /usr/local/bin/snell.sh; do
+        [ -n "$p" ] || continue
+        case "$p" in
+            /bin/bash|/usr/bin/bash|/bin/sh|/usr/bin/sh|/dev/*|/proc/*) continue ;;
+        esac
+        rm -f "${p}.backup" "${p}.new" 2>/dev/null || true
+        if [ -f "$p" ] || [ -L "$p" ]; then
+            rm -f "$p" 2>/dev/null || true
+        fi
+    done
+
+    # 新版管理命令固定使用 /tmp/my-snell.XXXXXX 作为临时脚本名
+    for p in "${TMPDIR:-/tmp}"/my-snell.*; do
+        [ -f "$p" ] && rm -f "$p" 2>/dev/null || true
+    done
+    # 旧版管理命令使用随机 tmp.XXXXXXXXXX，仅删除包含本脚本标记的文件
+    for p in "${TMPDIR:-/tmp}"/tmp.??????????; do
+        [ -f "$p" ] || continue
+        if head -n 60 "$p" 2>/dev/null | grep -q 'MY_SNELL_CMD_PATH="/usr/local/bin/my-snell"'; then
+            rm -f "$p" 2>/dev/null || true
+        fi
+    done
+    # 安装中断后可能残留的下载/解压目录
+    for d in "${TMPDIR:-/tmp}"/tmp.*; do
+        [ -d "$d" ] || continue
+        if [ -f "$d/snell-server.zip" ] || [ -f "$d/snell-server" ]; then
+            rm -rf "$d" 2>/dev/null || true
+        fi
+    done
+}
+
 uninstall_snell() {
     check_root
     local confirm
@@ -1309,7 +1360,7 @@ uninstall_snell() {
 
     echo -e "${CYAN}正在卸载 Snell...${RESET}"
 
-    local ports=() user_conf unit port svc self_abs
+    local ports=() user_conf unit port svc
     # 从配置文件和 systemd 单元中收集端口，确保残留服务也能清理
     if [ -d "$USERS_DIR" ]; then
         for user_conf in "$USERS_DIR"/*.conf; do
@@ -1355,12 +1406,14 @@ uninstall_snell() {
         close_port "$port" >/dev/null 2>&1 || true
     done
 
-    # 删除程序、配置、导出文件和兼容命令
+    # 删除程序、配置和导出文件
     rm -f "${INSTALL_DIR}/snell-server" "${INSTALL_DIR}/snell-server-v6" "${INSTALL_DIR}/snell-server.zip"
     rm -rf "$SNELL_CONF_DIR"
-    rm -f "$MY_SNELL_CMD_PATH" /usr/local/bin/snell /usr/local/bin/snell-debian /usr/local/bin/snell.sh
 
-    # 删除脚本创建的系统用户和用户组
+    # 删除 my-snell 命令、当前脚本、其他位置的脚本副本、临时脚本和更新备份
+    purge_script_and_temp_files
+
+    # 删除脚本创建的系统用户、用户组及可能的邮件文件
     if getent passwd "$SNELL_SERVICE_USER" >/dev/null 2>&1; then
         pkill -u "$SNELL_SERVICE_USER" 2>/dev/null || true
         userdel "$SNELL_SERVICE_USER" 2>/dev/null || true
@@ -1368,18 +1421,9 @@ uninstall_snell() {
     if getent group "$SNELL_SERVICE_GROUP" >/dev/null 2>&1; then
         groupdel "$SNELL_SERVICE_GROUP" 2>/dev/null || true
     fi
+    rm -f "/var/mail/${SNELL_SERVICE_USER}" "/var/spool/mail/${SNELL_SERVICE_USER}" 2>/dev/null || true
 
-    # 删除当前运行的脚本文件（通过 my-snell 运行时为临时脚本，不影响管理命令清理）
-    self_abs=$(readlink -f "$SELF_SCRIPT_PATH" 2>/dev/null || echo "$SELF_SCRIPT_PATH")
-    case "$self_abs" in
-        ""|/dev/fd/*|/proc/*|/bin/bash|/usr/bin/bash|/bin/sh|/usr/bin/sh) ;;
-        *)
-            rm -f "${self_abs}.backup" "${self_abs}.new"
-            [ -f "$self_abs" ] && rm -f "$self_abs"
-            ;;
-    esac
-
-    echo -e "${GREEN}Snell、全部配置文件、systemd 服务、防火墙规则、snell 用户以及 my-snell 脚本已全部卸载${RESET}"
+    echo -e "${GREEN}Snell、全部配置文件、systemd 服务、防火墙规则、snell 用户、my-snell 命令、临时脚本及脚本文件已全部卸载${RESET}"
 }
 
 # ── 查看 / 修改主配置 ─────────────────────────────────────────────────────────

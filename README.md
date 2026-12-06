@@ -68,7 +68,8 @@ curl -fsSL -o /tmp/my-snell.sh \
 - PSK 长度必须为 **12 ~ 255 字节**，脚本会自动生成 24 位随机 PSK。
 - `default` 模式提供流量混淆 + AES 加密，推荐日常使用。
 - DNS 解析偏好可选 `default`、`prefer-ipv4`、`prefer-ipv6`、`ipv4-only`、`ipv6-only`。
-- 只有服务实际监听 IPv6 时才会导出 IPv6 节点；客户端所在网络需支持 IPv6 才能使用该节点。
+- 只有服务实际监听 IPv6 且服务器 IPv6 出口可用（能访问 IPv6 回显服务）时才导出 IPv6 节点；客户端所在网络也需支持 IPv6 才能使用该节点。
+- 如果 `ip -6 addr` 有公网地址但 `curl -6 https://api6.ipify.org` 无输出，说明 IPv6 路由/网关不可用，此时即使导出 IPv6 节点也无法连接。
 
 ## 文件位置
 

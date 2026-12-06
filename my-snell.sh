@@ -215,13 +215,7 @@ ipv6_egress_ok() {
         [ "$IPV6_EGRESS_CACHE" = "yes" ]
         return
     fi
-    for u in $IPV6_ECHO_URLS; do
-        if curl -6 -sS --connect-timeout 4 --max-time 6 "$u" >/dev/null 2>&1; then
-            IPV6_EGRESS_CACHE="yes"
-            return 0
-        fi
-    done
-    # HTTP 回显被墙/不可达时，用 ICMP 兜底判断 IPv6 路由是否可用
+    # ICMP 最快，先判断 IPv6 路由是否真正可用
     if command -v ping >/dev/null 2>&1; then
         for u in 2606:4700:4700::1111 2001:4860:4860::8888; do
             if ping -6 -c 1 -W 2 "$u" >/dev/null 2>&1; then
@@ -230,6 +224,13 @@ ipv6_egress_ok() {
             fi
         done
     fi
+    # ICMP 被拦截时，再用 HTTP 回显兜底
+    for u in $IPV6_ECHO_URLS; do
+        if curl -6 -sS --connect-timeout 4 --max-time 6 "$u" >/dev/null 2>&1; then
+            IPV6_EGRESS_CACHE="yes"
+            return 0
+        fi
+    done
     IPV6_EGRESS_CACHE="no"
     return 1
 }
@@ -812,12 +813,20 @@ get_dns() {
     done
 }
 
+ipv6_stack_ok() {
+    # 以 ip -6 addr 为准；某些环境 /proc/net/if_inet6 为空但 IPv6 实际可用
+    if command -v ip >/dev/null 2>&1 && ip -6 addr show 2>/dev/null | grep -q 'inet6 '; then
+        return 0
+    fi
+    [ -s /proc/net/if_inet6 ]
+}
+
 get_ipv6_choice() {
     local ipv6_choice default_enable="true" default_hint="Y/n"
     IPV6_ENABLE="true"
-    if [ ! -s /proc/net/if_inet6 ]; then
+    if ! ipv6_stack_ok; then
         IPV6_ENABLE="false"
-        echo -e "${YELLOW}未检测到可用的 IPv6 栈，将仅监听 IPv4${RESET}"
+        echo -e "${YELLOW}未检测到 IPv6 地址（ip -6 addr 无 inet6 记录），将仅监听 IPv4${RESET}"
         return 0
     fi
     if ! ipv6_egress_ok; then

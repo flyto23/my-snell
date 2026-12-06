@@ -11,7 +11,7 @@ Debian / Ubuntu 专用的 **Snell v6** 一键安装与管理脚本。
 - 安装 / 卸载 / 查看配置 / 修改端口、PSK、DNS、加密模式
 - 多用户多端口，每个用户独立 systemd 服务
 - 自动放行 UFW / iptables / nftables 端口
-- 导出 Surge 配置、Throne（sing-box）JSON、Clash（Mihomo）YAML、`snell://` 链接与二维码
+- 导出 Surge 配置、Throne（sing-box）JSON、Clash（Mihomo）YAML、`snell://` 链接
 - 提供 `my-snell` 管理命令，支持脚本自更新
 
 ## 支持环境
@@ -68,6 +68,7 @@ curl -fsSL -o /tmp/my-snell.sh \
 - PSK 长度必须为 **12 ~ 255 字节**，脚本会自动生成 24 位随机 PSK。
 - `default` 模式提供流量混淆 + AES 加密，推荐日常使用。
 - DNS 解析偏好可选 `default`、`prefer-ipv4`、`prefer-ipv6`、`ipv4-only`、`ipv6-only`。
+- 只有服务实际监听 IPv6 时才会导出 IPv6 节点；客户端所在网络需支持 IPv6 才能使用该节点。
 
 ## 文件位置
 

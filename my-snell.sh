@@ -206,7 +206,28 @@ snell_download_url_for() {
 # ── 公网地址 ──────────────────────────────────────────────────────────────────
 
 get_public_ipv4() { curl -s4 --connect-timeout 5 --max-time 10 https://api.ipify.org 2>/dev/null; }
-get_public_ipv6() { curl -s6 --connect-timeout 5 --max-time 10 https://api64.ipify.org 2>/dev/null; }
+get_public_ipv6() {
+    local addr tmp
+    # 优先使用本机接口上可入站的全局 IPv6（临时地址放最后），比外网回显更可靠
+    if command -v ip >/dev/null 2>&1; then
+        addr=$(ip -6 addr show scope global 2>/dev/null | awk '
+            /inet6 / {
+                a=$2; sub(/\/.*/, "", a);
+                if (a ~ /^(fe80|fc|fd)/) next;
+                if ($0 ~ /temporary/) { if (tmp=="") tmp=a; next }
+                print a; found=1; exit
+            }
+            END { if (!found && tmp!="") print tmp }
+        ' | head -n1)
+        if [ -n "$addr" ]; then
+            printf '%s' "$addr"
+            return 0
+        fi
+    fi
+    addr=$(curl -s6 --connect-timeout 5 --max-time 10 https://api6.ipify.org 2>/dev/null)
+    [ -z "$addr" ] && addr=$(curl -s6 --connect-timeout 5 --max-time 10 https://api64.ipify.org 2>/dev/null)
+    printf '%s' "$addr" | tr -d '[:space:]'
+}
 
 get_ip_country() {
     local target="$1"
@@ -402,6 +423,25 @@ show_port_occupier() {
     if command -v lsof >/dev/null 2>&1; then
         lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | sed 's/^/  /'
         lsof -nP -iUDP:"$1" 2>/dev/null | sed 's/^/  /'
+    fi
+}
+
+port_listens_ipv4() { ss -4 -H -ltn "( sport = :$1 )" 2>/dev/null | grep -q .; }
+port_listens_ipv6() { ss -6 -H -ltn "( sport = :$1 )" 2>/dev/null | grep -q .; }
+
+# 检查服务是否真的在期望的地址族上监听，避免导出连不上的 IPv6 节点
+report_listen_status() {
+    local conf="$1" port
+    port=$(conf_port "$conf")
+    [ -n "$port" ] || return 0
+    command -v ss >/dev/null 2>&1 || return 0
+    if ! port_listens_ipv4 "$port" && ! port_listens_ipv6 "$port"; then
+        echo -e "${YELLOW}警告：端口 ${port} 当前没有任何监听，服务可能未正常启动。${RESET}"
+        return 0
+    fi
+    if conf_ipv6 "$conf" && ! port_listens_ipv6 "$port"; then
+        echo -e "${YELLOW}警告：配置要求监听 IPv6，但端口 ${port} 未发现 IPv6 监听。${RESET}"
+        echo -e "${YELLOW}  常见原因：系统未启用 IPv6、云厂商安全组/防火墙未放行 IPv6，或服务启动失败。${RESET}"
     fi
 }
 
@@ -899,29 +939,6 @@ build_throne_link() {
     printf 'snell://%s@%s:%s?%s#%s\n' "$(urlencode "$psk")" "$host_part" "$port" "$query" "$(urlencode "$label")"
 }
 
-print_qr_code() {
-    local content="$1"
-    if command -v qrencode >/dev/null 2>&1; then
-        qrencode -t ANSIUTF8 -m 1 "$content" 2>/dev/null && return 0
-    fi
-    if command -v python3 >/dev/null 2>&1; then
-        python3 - "$content" << 'PYEOF' 2>/dev/null && return 0
-import sys
-data = sys.argv[1]
-try:
-    import qrcode
-    qr = qrcode.QRCode(border=1)
-    qr.add_data(data)
-    qr.make(fit=True)
-    qr.print_ascii(invert=True)
-    sys.exit(0)
-except Exception:
-    sys.exit(1)
-PYEOF
-    fi
-    echo -e "${YELLOW}未检测到 qrencode 或 python3-qrcode，无法在终端绘制二维码。${RESET}"
-}
-
 export_and_display_all_client_configs() {
     local ipv4_addr="$1" ipv4_country="$2" ipv6_addr="$3" ipv6_country="$4"
 
@@ -952,7 +969,7 @@ export_and_display_all_client_configs() {
             tag="${ipv4_country:-IPv4}-IPv4-v6-${port}"
             nodes+=("${tag}|${ipv4_addr}|${port}|${psk}|${mode}")
         fi
-        if [ -n "$ipv6_addr" ]; then
+        if [ -n "$ipv6_addr" ] && conf_ipv6 "$cf"; then
             tag="${ipv6_country:-IPv6}-IPv6-v6-${port}"
             nodes+=("${tag}|${ipv6_addr}|${port}|${psk}|${mode}")
         fi
@@ -1102,14 +1119,13 @@ EOF
     } > "$CLASH_YAML_FILE"
     chmod 600 "$CLASH_YAML_FILE" 2>/dev/null || true
 
-    echo -e "\n${CYAN}=============== Throne 链接与二维码（snell://） ===============${RESET}"
+    echo -e "\n${CYAN}=============== Throne 链接（snell://） ===============${RESET}"
     local link
     for item in "${nodes[@]}"; do
         IFS='|' read -r n_tag n_srv n_port n_psk n_mode <<< "$item"
         link=$(build_throne_link "$n_srv" "$n_port" "$n_psk" "$n_mode" "$n_tag")
         echo -e "\n${GREEN}[${n_tag}]${RESET}"
         echo -e "${YELLOW}Throne 链接：${RESET}${link}"
-        print_qr_code "$link"
     done
 
     echo -e "\n${CYAN}=============== 客户端完整配置文件保存位置 ===============${RESET}"
@@ -1222,6 +1238,7 @@ install_snell() {
         return 1
     fi
     open_port "$PORT"
+    report_listen_status "$SNELL_CONF_FILE"
 
     echo -e "\n${GREEN}安装完成！以下是您的配置信息：${RESET}"
     echo -e "${CYAN}--------------------------------${RESET}"
@@ -1248,7 +1265,7 @@ install_snell() {
 
     echo -e "\n${GREEN}Surge 配置格式：${RESET}"
     [ -n "$IPV4_ADDR" ] && generate_surge_config "$IPV4_ADDR" "$PORT" "$PSK" "$IP_COUNTRY_IPV4" "$SNELL_MODE"
-    [ -n "$IPV6_ADDR" ] && generate_surge_config "$IPV6_ADDR" "$PORT" "$PSK" "$IP_COUNTRY_IPV6" "$SNELL_MODE"
+    [ -n "$IPV6_ADDR" ] && conf_ipv6 "$SNELL_CONF_FILE" && generate_surge_config "$IPV6_ADDR" "$PORT" "$PSK" "$IP_COUNTRY_IPV6" "$SNELL_MODE"
 
     export_and_display_all_client_configs "$IPV4_ADDR" "$IP_COUNTRY_IPV4" "$IPV6_ADDR" "$IP_COUNTRY_IPV6"
 
@@ -1324,7 +1341,7 @@ view_snell_config() {
 
         echo -e "\n${GREEN}Surge 配置格式：${RESET}"
         [ -n "$IPV4_ADDR" ] && generate_surge_config "$IPV4_ADDR" "$main_port" "$main_psk" "$IP_COUNTRY_IPV4" "$main_mode"
-        [ -n "$IPV6_ADDR" ] && generate_surge_config "$IPV6_ADDR" "$main_port" "$main_psk" "$IP_COUNTRY_IPV6" "$main_mode"
+        [ -n "$IPV6_ADDR" ] && conf_ipv6 "$SNELL_CONF_FILE" && generate_surge_config "$IPV6_ADDR" "$main_port" "$main_psk" "$IP_COUNTRY_IPV6" "$main_mode"
     fi
 
     export_and_display_all_client_configs "$IPV4_ADDR" "$IP_COUNTRY_IPV4" "$IPV6_ADDR" "$IP_COUNTRY_IPV6"
@@ -1719,6 +1736,7 @@ restart_snell() {
         return 1
     fi
     systemctl restart snell && echo -e "${GREEN}主 Snell 服务已成功重启${RESET}" || echo -e "${RED}重启主 Snell 服务失败${RESET}"
+    report_listen_status "$SNELL_CONF_FILE"
 
     local user_conf port
     for user_conf in "$USERS_DIR"/snell-*.conf; do
@@ -1726,6 +1744,7 @@ restart_snell() {
         [ "$user_conf" = "$SNELL_CONF_FILE" ] && continue
         port=$(conf_port "$user_conf")
         [ -n "$port" ] && systemctl restart "snell-${port}" 2>/dev/null
+        report_listen_status "$user_conf"
     done
 }
 
@@ -1743,6 +1762,19 @@ check_and_show_status() {
             [ -n "$port" ] || continue
             user_count=$((user_count + 1))
             systemctl is-active --quiet "snell-${port}" && running_count=$((running_count + 1))
+        done
+
+        local lconf lport lfam
+        echo -e "${CYAN}端口监听情况：${RESET}"
+        for lconf in "$USERS_DIR"/snell-*.conf; do
+            [ -f "$lconf" ] || continue
+            lport=$(conf_port "$lconf")
+            [ -n "$lport" ] || continue
+            lfam=""
+            port_listens_ipv4 "$lport" && lfam="${lfam}IPv4 "
+            port_listens_ipv6 "$lport" && lfam="${lfam}IPv6 "
+            [ -z "$lfam" ] && lfam="无监听"
+            echo -e "  端口 ${lport}: ${lfam}"
         done
 
         pid=$(systemctl show -p MainPID snell 2>/dev/null | cut -d'=' -f2)

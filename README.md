@@ -25,19 +25,22 @@ Debian / Ubuntu 专用的 **Snell v6** 一键安装与管理脚本。
 
 ## 安装
 
-推荐先下载再运行，这样脚本可以正常自更新：
+推荐先下载再运行（保留交互菜单，并支持脚本自更新）：
 
 ```bash
 curl -fsSL -o my-snell.sh \
   https://raw.githubusercontent.com/flyto23/my-snell/main/my-snell.sh
-sudo bash my-snell.sh
+sudo bash my-snell.sh   # 已经是 root 时直接: bash my-snell.sh
 ```
 
-也可以直接在线运行：
+也可以一条命令下载到临时目录后运行：
 
 ```bash
-sudo bash <(curl -fsSL https://raw.githubusercontent.com/flyto23/my-snell/main/my-snell.sh)
+curl -fsSL -o /tmp/my-snell.sh \
+  https://raw.githubusercontent.com/flyto23/my-snell/main/my-snell.sh && sudo bash /tmp/my-snell.sh
 ```
+
+> 不要用 `sudo bash <(curl ...)` 或 `curl ... | bash`：前者会因 sudo 关闭 `/dev/fd` 报 `No such file or directory`，后者会让脚本占用 stdin 导致安装过程无法交互输入。
 
 安装完成后，终端输入 `my-snell` 可随时进入管理菜单。
 

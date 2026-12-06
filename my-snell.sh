@@ -6,13 +6,15 @@
 # 仅支持: Debian / Ubuntu 系统 + Snell v6
 # =========================================
 
+SELF_SCRIPT_PATH="${BASH_SOURCE[0]:-$0}"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
 CYAN='\033[0;36m'
 RESET='\033[0m'
 
-current_version="7.0"
+current_version="7.1"
 
 SNELL_RAW_BASE="${SNELL_RAW_BASE:-https://raw.githubusercontent.com/flyto23/my-snell/main}"
 SNELL_MANAGER_SCRIPT_URL="${SNELL_MANAGER_SCRIPT_URL:-${SNELL_SCRIPT_URL:-${SNELL_RAW_BASE}/my-snell.sh}}"
@@ -1297,32 +1299,87 @@ install_snell() {
 
 uninstall_snell() {
     check_root
+    local confirm
+    echo -e "${YELLOW}此操作将删除 Snell 程序、所有用户配置、systemd 服务、防火墙规则、snell 系统用户，以及 my-snell 管理命令和当前脚本文件。${RESET}"
+    read -rp "确认卸载? [y/N]: " confirm || return 0
+    case "$confirm" in
+        [yY]|[yY][eE][sS]) ;;
+        *) echo -e "${YELLOW}已取消卸载${RESET}"; return 0 ;;
+    esac
+
     echo -e "${CYAN}正在卸载 Snell...${RESET}"
 
-    systemctl stop snell 2>/dev/null
-    systemctl disable snell 2>/dev/null
-
+    local ports=() user_conf unit port svc self_abs
+    # 从配置文件和 systemd 单元中收集端口，确保残留服务也能清理
     if [ -d "$USERS_DIR" ]; then
-        local user_conf port
-        for user_conf in "$USERS_DIR"/*; do
+        for user_conf in "$USERS_DIR"/*.conf; do
             [ -f "$user_conf" ] || continue
             port=$(conf_port "$user_conf")
-            if [ -n "$port" ]; then
-                systemctl stop "snell-${port}" 2>/dev/null
-                systemctl disable "snell-${port}" 2>/dev/null
-                close_port "$port"
-            fi
+            [ -n "$port" ] && ports+=("$port")
         done
     fi
+    for unit in "$SYSTEMD_DIR"/snell-*.service; do
+        [ -f "$unit" ] || continue
+        port=$(basename "$unit" .service)
+        port=${port#snell-}
+        [[ "$port" =~ ^[0-9]+$ ]] && ports+=("$port")
+    done
+    if [ ${#ports[@]} -gt 0 ]; then
+        mapfile -t ports < <(printf '%s\n' "${ports[@]}" | sort -u)
+    fi
 
+    # 停止并禁用主服务、多用户服务以及任何残留的 snell* 单元
+    systemctl stop snell 2>/dev/null || true
+    systemctl disable snell 2>/dev/null || true
+    for port in "${ports[@]}"; do
+        systemctl stop "snell-${port}" 2>/dev/null || true
+        systemctl disable "snell-${port}" 2>/dev/null || true
+    done
+    for svc in $(systemctl list-units --type=service --all --no-legend 'snell*' 2>/dev/null | awk '{print $1}'); do
+        systemctl stop "$svc" 2>/dev/null || true
+        systemctl disable "$svc" 2>/dev/null || true
+    done
+
+    # 删除 systemd 单元、enable 软链接和 drop-in
     rm -f "${SYSTEMD_DIR}/snell.service" "${SYSTEMD_DIR}"/snell-*.service
+    rm -f "${SYSTEMD_DIR}"/multi-user.target.wants/snell.service
+    rm -f "${SYSTEMD_DIR}"/multi-user.target.wants/snell-*.service
+    rm -rf "${SYSTEMD_DIR}/snell.service.d" "${SYSTEMD_DIR}"/snell-*.service.d
     rm -f /lib/systemd/system/snell.service /usr/lib/systemd/system/snell.service
-    rm -f "${INSTALL_DIR}/snell-server" "${INSTALL_DIR}/snell-server-v6"
-    rm -rf "$SNELL_CONF_DIR"
-    rm -f "$MY_SNELL_CMD_PATH" /usr/local/bin/snell /usr/local/bin/snell-debian
-
+    rm -f /lib/systemd/system/snell-*.service /usr/lib/systemd/system/snell-*.service
     systemctl daemon-reload 2>/dev/null || true
-    echo -e "${GREEN}Snell 及其配置与 my-snell 命令已成功卸载${RESET}"
+    systemctl reset-failed 2>/dev/null || true
+
+    # 关闭安装时开放的防火墙端口
+    for port in "${ports[@]}"; do
+        close_port "$port" >/dev/null 2>&1 || true
+    done
+
+    # 删除程序、配置、导出文件和兼容命令
+    rm -f "${INSTALL_DIR}/snell-server" "${INSTALL_DIR}/snell-server-v6" "${INSTALL_DIR}/snell-server.zip"
+    rm -rf "$SNELL_CONF_DIR"
+    rm -f "$MY_SNELL_CMD_PATH" /usr/local/bin/snell /usr/local/bin/snell-debian /usr/local/bin/snell.sh
+
+    # 删除脚本创建的系统用户和用户组
+    if getent passwd "$SNELL_SERVICE_USER" >/dev/null 2>&1; then
+        pkill -u "$SNELL_SERVICE_USER" 2>/dev/null || true
+        userdel "$SNELL_SERVICE_USER" 2>/dev/null || true
+    fi
+    if getent group "$SNELL_SERVICE_GROUP" >/dev/null 2>&1; then
+        groupdel "$SNELL_SERVICE_GROUP" 2>/dev/null || true
+    fi
+
+    # 删除当前运行的脚本文件（通过 my-snell 运行时为临时脚本，不影响管理命令清理）
+    self_abs=$(readlink -f "$SELF_SCRIPT_PATH" 2>/dev/null || echo "$SELF_SCRIPT_PATH")
+    case "$self_abs" in
+        ""|/dev/fd/*|/proc/*|/bin/bash|/usr/bin/bash|/bin/sh|/usr/bin/sh) ;;
+        *)
+            rm -f "${self_abs}.backup" "${self_abs}.new"
+            [ -f "$self_abs" ] && rm -f "$self_abs"
+            ;;
+    esac
+
+    echo -e "${GREEN}Snell、全部配置文件、systemd 服务、防火墙规则、snell 用户以及 my-snell 脚本已全部卸载${RESET}"
 }
 
 # ── 查看 / 修改主配置 ─────────────────────────────────────────────────────────

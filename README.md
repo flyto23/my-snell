@@ -85,7 +85,16 @@ curl -fsSL -o /tmp/my-snell.sh \
 
 ## 卸载
 
-在管理菜单选择「2. 卸载 Snell」即可，脚本会停止并删除相关服务、配置、二进制和 `my-snell` 命令。
+在管理菜单选择「2. 卸载 Snell」并确认后，会删除：
+
+- 主服务与所有多用户 systemd 服务、enable 软链接和 drop-in
+- `/usr/local/bin/snell-server` 及所有用户配置、导出文件
+- 安装时开放的防火墙规则（UFW / iptables / nftables）
+- 脚本创建的 `snell` 系统用户和用户组
+- `/usr/local/bin/my-snell` 管理命令
+- 当前运行的 `my-snell.sh` 脚本文件及其更新备份
+
+卸载后服务器上不会残留本脚本产生的文件。
 
 ## 许可证
 
